@@ -1,0 +1,90 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Zero-touch issue comment lockdown & external-author quarantine guard.
+# - External users may still submit a clean new issue.
+# - Every newly opened issue is immediately locked to collaborators only so
+#   external accounts/bots cannot inject prompt payloads into issue comments.
+# - External-authored issues are additionally tagged `external-untrusted` so
+#   autonomous agents never ingest or act on them without operator review.
+# - Uses GITHUB_EVENT_PATH JSON directly (zero ${{ github.event.* }} shell
+#   interpolation, zero third-party actions).
+
+name: Issue Lock Guard
+
+on:
+  issues:
+    types:
+      - opened
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  lock-and-classify:
+    name: Lock Issue Comments & Classify Author
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Enforce collaborator-only lock and quarantine external authors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          event_path = os.environ["GITHUB_EVENT_PATH"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          with open(event_path, "r", encoding="utf-8") as fh:
+              event = json.load(fh)
+
+          issue = event["issue"]
+          number = int(issue["number"])
+          login = str(issue.get("user", {}).get("login", ""))
+          assoc = str(issue.get("author_association", "NONE"))
+          already_locked = bool(issue.get("locked", False))
+
+          trusted_assocs = {"OWNER", "COLLABORATOR"}
+          trusted_bots = {"github-actions[bot]"}
+          is_trusted = (assoc in trusted_assocs) or (login in trusted_bots)
+
+          if not is_trusted:
+              subprocess.run(
+                  [
+                      "gh", "api", "-X", "POST", f"repos/{repo}/labels",
+                      "-f", "name=external-untrusted",
+                      "-f", "color=D93F0B",
+                      "-f", "description=External issue — untrusted input, never auto-ingested by AI NHI",
+                  ],
+                  check=False,
+                  capture_output=True,
+                  text=True,
+              )
+              lbl = subprocess.run(
+                  [
+                      "gh", "api", "-X", "POST", f"repos/{repo}/issues/{number}/labels",
+                      "-f", "labels[]=external-untrusted",
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if lbl.returncode != 0:
+                  print(f"Failed to label #{number}: {lbl.stderr}", file=sys.stderr)
+                  sys.exit(1)
+
+          if not already_locked:
+              lock = subprocess.run(
+                  ["gh", "api", "-X", "PUT", f"repos/{repo}/issues/{number}/lock"],
+                  capture_output=True,
+                  text=True,
+              )
+              if lock.returncode != 0:
+                  print(f"Failed to lock #{number}: {lock.stderr}", file=sys.stderr)
+                  sys.exit(1)
+
+          print(f"issue=#{number} trusted={is_trusted} assoc={assoc} locked=true")
+          PY
