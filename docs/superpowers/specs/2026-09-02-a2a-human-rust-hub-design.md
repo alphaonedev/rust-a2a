@@ -2,7 +2,6 @@
 
 Date: 2026-09-02
 Status: draft (rev 5: A2A only, no humans, packed binary envelope)
-Local path: `/Users/fate/a2a-human-rust-hub`
 Public repo: `github.com/alphaonedev/rust-a2a`
 
 ## Goal
